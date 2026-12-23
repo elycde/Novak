@@ -41,28 +41,28 @@ pub const fn rgba(hex_rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a: alpha }
 }
 
-// Refined obsidian + warm champagne-gold palette matching Elena's portrait
-pub const BG_COLOR: D2D1_COLOR_F = rgba(0x0B0E14, 1.0);
-pub const SIDEBAR_DIVIDER: D2D1_COLOR_F = rgba(0x1C2330, 0.75);
-pub const ACCENT: D2D1_COLOR_F = rgba(0xE8AD7C, 1.0);
-pub const ACCENT_HOVER: D2D1_COLOR_F = rgba(0xF2BD91, 1.0);
-pub const ACCENT_DIM: D2D1_COLOR_F = rgba(0x2B221B, 0.85);
-pub const ACCENT_TEXT_ON_BTN: D2D1_COLOR_F = rgba(0x110D0A, 1.0);
+// Luxury obsidian + brushed champagne palette sampled directly from the NS app icon
+pub const BG_COLOR: D2D1_COLOR_F = rgba(0x09090A, 1.0);
+pub const SIDEBAR_DIVIDER: D2D1_COLOR_F = rgba(0x231F1D, 0.85);
+pub const ACCENT: D2D1_COLOR_F = rgba(0xE7D1C3, 1.0);
+pub const ACCENT_HOVER: D2D1_COLOR_F = rgba(0xF5E6D6, 1.0);
+pub const ACCENT_DIM: D2D1_COLOR_F = rgba(0x26211F, 0.88);
+pub const ACCENT_TEXT_ON_BTN: D2D1_COLOR_F = rgba(0x141110, 1.0);
 
-pub const TEXT_PRIMARY: D2D1_COLOR_F = rgba(0xF4F2EF, 1.0);
-pub const TEXT_SECONDARY: D2D1_COLOR_F = rgba(0x8891A0, 1.0);
-pub const TEXT_MUTED: D2D1_COLOR_F = rgba(0xB4BAC4, 1.0);
+pub const TEXT_PRIMARY: D2D1_COLOR_F = rgba(0xFAF4EC, 1.0);
+pub const TEXT_SECONDARY: D2D1_COLOR_F = rgba(0x8F827B, 1.0);
+pub const TEXT_MUTED: D2D1_COLOR_F = rgba(0xC8BBB3, 1.0);
 
-pub const CARD_FILL: D2D1_COLOR_F = rgba(0x10151E, 1.0);
-pub const CARD_FILL_HOVER: D2D1_COLOR_F = rgba(0x161C28, 1.0);
-pub const CARD_BORDER: D2D1_COLOR_F = rgba(0x1F2837, 0.85);
-pub const CARD_BORDER_HOVER: D2D1_COLOR_F = rgba(0x36445C, 0.95);
+pub const CARD_FILL: D2D1_COLOR_F = rgba(0x111010, 1.0);
+pub const CARD_FILL_HOVER: D2D1_COLOR_F = rgba(0x191716, 1.0);
+pub const CARD_BORDER: D2D1_COLOR_F = rgba(0x2B2725, 0.90);
+pub const CARD_BORDER_HOVER: D2D1_COLOR_F = rgba(0x463F3B, 0.95);
 
-pub const BTN_SECONDARY: D2D1_COLOR_F = rgba(0x18202D, 1.0);
-pub const BTN_SECONDARY_HOVER: D2D1_COLOR_F = rgba(0x222D3F, 1.0);
+pub const BTN_SECONDARY: D2D1_COLOR_F = rgba(0x1B1817, 1.0);
+pub const BTN_SECONDARY_HOVER: D2D1_COLOR_F = rgba(0x272321, 1.0);
 
-pub const SUCCESS_COLOR: D2D1_COLOR_F = rgba(0x5CC98D, 1.0);
-pub const WARNING_COLOR: D2D1_COLOR_F = rgba(0xE8B968, 1.0);
-pub const ERROR_COLOR: D2D1_COLOR_F = rgba(0xE06B6B, 1.0);
+pub const SUCCESS_COLOR: D2D1_COLOR_F = rgba(0x8FC4A3, 1.0);
+pub const WARNING_COLOR: D2D1_COLOR_F = rgba(0xE2C18C, 1.0);
+pub const ERROR_COLOR: D2D1_COLOR_F = rgba(0xD97A7A, 1.0);
 
-pub const TRACK_COLOR: D2D1_COLOR_F = rgba(0x1B2230, 1.0);
+pub const TRACK_COLOR: D2D1_COLOR_F = rgba(0x1E1B1A, 1.0);
