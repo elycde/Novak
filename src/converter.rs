@@ -159,12 +159,11 @@ pub fn start_conversion(
     rx
 }
 
-/// Exact Rust WinRT port of conveter.ps1's BitmapDecoder -> BitmapEncoder pipeline.
+/// Safe, verified WinRT RAW -> JPG pipeline (Bgra8 + sRGB + EXIF orientation + full stream flush).
 fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
     let src_h = HSTRING::from(src_path.to_string_lossy().as_ref());
     let out_h = HSTRING::from(out_path.to_string_lossy().as_ref());
 
-    // Open source RAW file and decode to sRGB Rgba8 honoring EXIF orientation
     let file = StorageFile::GetFileFromPathAsync(&src_h)
         .and_then(|op| op.get())
         .map_err(|e| e.message().to_string())?;
@@ -178,10 +177,22 @@ fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
         .and_then(|op| op.get())
         .map_err(|e| e.message().to_string())?;
 
+    let pixel_w = decoder.PixelWidth().map_err(|e| e.message().to_string())?;
+    let pixel_h = decoder.PixelHeight().map_err(|e| e.message().to_string())?;
+    let oriented_w = decoder
+        .OrientedPixelWidth()
+        .map_err(|e| e.message().to_string())?;
+    let oriented_h = decoder
+        .OrientedPixelHeight()
+        .map_err(|e| e.message().to_string())?;
+    let dpi_x = decoder.DpiX().unwrap_or(96.0);
+    let dpi_y = decoder.DpiY().unwrap_or(96.0);
+
+    // Use Bgra8 (native Windows WIC / JPEG encoder format) to avoid swapped channels or broken JPGs
     let transform = BitmapTransform::new().map_err(|e| e.message().to_string())?;
     let pixel_data = decoder
         .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Rgba8,
+            BitmapPixelFormat::Bgra8,
             BitmapAlphaMode::Ignore,
             &transform,
             ExifOrientationMode::RespectExifOrientation,
@@ -194,17 +205,30 @@ fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
         .DetachPixelData()
         .map_err(|e| e.message().to_string())?;
 
-    let width = decoder
-        .OrientedPixelWidth()
-        .map_err(|e| e.message().to_string())?;
-    let height = decoder
-        .OrientedPixelHeight()
-        .map_err(|e| e.message().to_string())?;
-    let dpi_x = decoder.DpiX().unwrap_or(96.0);
-    let dpi_y = decoder.DpiY().unwrap_or(96.0);
+    let oriented_expected = (oriented_w as usize)
+        .checked_mul(oriented_h as usize)
+        .and_then(|n| n.checked_mul(4));
+    let raw_expected = (pixel_w as usize)
+        .checked_mul(pixel_h as usize)
+        .and_then(|n| n.checked_mul(4));
 
-    // Ensure destination file exists before opening with StorageFile
-    fs::File::create(out_path).map_err(|e| format!("{e}"))?;
+    let (enc_w, enc_h) = if oriented_expected == Some(bytes.len()) {
+        (oriented_w, oriented_h)
+    } else if raw_expected == Some(bytes.len()) {
+        (pixel_w, pixel_h)
+    } else {
+        return Err(format!(
+            "Несовпадение размера буфера пикселей ({} байт для {}x{})",
+            bytes.len(),
+            oriented_w,
+            oriented_h
+        ));
+    };
+
+    // Create/truncate destination file cleanly and drop OS handle before WinRT opens it
+    {
+        fs::File::create(out_path).map_err(|e| format!("{e}"))?;
+    }
 
     let out_file = StorageFile::GetFileFromPathAsync(&out_h)
         .and_then(|op| op.get())
@@ -215,6 +239,8 @@ fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
         .and_then(|op| op.get())
         .map_err(|e| e.message().to_string())?;
 
+    let _ = out_stream.SetSize(0);
+
     let jpeg_id = BitmapEncoder::JpegEncoderId().map_err(|e| e.message().to_string())?;
     let encoder = BitmapEncoder::CreateAsync(jpeg_id, &out_stream)
         .and_then(|op| op.get())
@@ -222,10 +248,10 @@ fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
 
     encoder
         .SetPixelData(
-            BitmapPixelFormat::Rgba8,
+            BitmapPixelFormat::Bgra8,
             BitmapAlphaMode::Ignore,
-            width,
-            height,
+            enc_w,
+            enc_h,
             dpi_x,
             dpi_y,
             bytes.as_slice(),
@@ -233,6 +259,11 @@ fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
         .map_err(|e| e.message().to_string())?;
 
     encoder
+        .FlushAsync()
+        .and_then(|op| op.get())
+        .map_err(|e| e.message().to_string())?;
+
+    out_stream
         .FlushAsync()
         .and_then(|op| op.get())
         .map_err(|e| e.message().to_string())?;

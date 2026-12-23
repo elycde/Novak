@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
-use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{implement, Interface, Ref, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_RECT_F,
 };
@@ -21,18 +21,24 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, UpdateWindow};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoTaskMemFree, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT,
+    FORMATETC, TYMED_HGLOBAL,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{
+    IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_F5,
 };
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog, ShellExecuteW,
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
+    DragQueryFileW, FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM,
+    FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
@@ -41,9 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, TranslateMessage, WaitMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, IDC_ARROW, IDC_HAND, MSG, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DPICHANGED, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCCREATE, WM_QUIT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_POPUP,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_QUIT,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -167,6 +172,13 @@ enum Tab {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
+enum DropZone {
+    None,
+    Source,
+    Dest,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum HitTarget {
     None,
     Minimize,
@@ -245,6 +257,13 @@ struct AppState {
     dragging: bool,
     drag_start_cursor: POINT,
     drag_start_window: POINT,
+
+    // Drag & drop zone states
+    drag_hover_zone: DropZone,
+    drag_any_over: bool,
+    drag_src_anim: f32,
+    drag_dst_anim: f32,
+    drag_any_anim: f32,
 
     // Smooth hover interpolations
     hover_min: f32,
@@ -410,6 +429,12 @@ impl AppState {
             dragging: false,
             drag_start_cursor: POINT::default(),
             drag_start_window: POINT::default(),
+
+            drag_hover_zone: DropZone::None,
+            drag_any_over: false,
+            drag_src_anim: 0.0,
+            drag_dst_anim: 0.0,
+            drag_any_anim: 0.0,
 
             hover_min: 0.0,
             hover_close: 0.0,
@@ -685,6 +710,10 @@ impl AppState {
         }
 
         let sp = 14.0;
+        let dz = self.drag_hover_zone;
+        self.drag_src_anim = easing::spring_lerp(self.drag_src_anim, if dz == DropZone::Source { 1.0 } else { 0.0 }, sp, dt);
+        self.drag_dst_anim = easing::spring_lerp(self.drag_dst_anim, if dz == DropZone::Dest { 1.0 } else { 0.0 }, sp, dt);
+        self.drag_any_anim = easing::spring_lerp(self.drag_any_anim, if self.drag_any_over { 1.0 } else { 0.0 }, sp, dt);
         let h = self.hovered;
         self.hover_min = easing::spring_lerp(self.hover_min, if h == HitTarget::Minimize { 1.0 } else { 0.0 }, sp, dt);
         self.hover_close = easing::spring_lerp(self.hover_close, if h == HitTarget::Close { 1.0 } else { 0.0 }, sp, dt);
@@ -1614,7 +1643,7 @@ impl AppState {
             );
         }
 
-        // Source card
+        // Source card (Drag & Drop zone for RAW files)
         let sa_raw = easing::stagger_alpha(reveal, 0.08, 0.26);
         let sa = sa_raw * view_alpha;
         if sa > 0.01 {
@@ -1622,30 +1651,46 @@ impl AppState {
             let mut sc = src_card_rect(card);
             sc.top += sy;
             sc.bottom += sy;
+            let src_fill = lerp_color(config::CARD_FILL, config::ACCENT_DIM, self.drag_src_anim * 0.85, sa);
+            let src_border = lerp_color(
+                lerp_color(config::CARD_BORDER, config::ACCENT, self.drag_any_anim * 0.35, 1.0),
+                config::ACCENT,
+                self.drag_src_anim,
+                sa,
+            );
             unsafe {
                 let rr = D2D1_ROUNDED_RECT { rect: sc, radiusX: config::CARD_RADIUS, radiusY: config::CARD_RADIUS };
-                if let Ok(fill) = ctx.CreateSolidColorBrush(&color_with_alpha(config::CARD_FILL, sa), None) {
+                if let Ok(fill) = ctx.CreateSolidColorBrush(&src_fill, None) {
                     ctx.FillRoundedRectangle(&rr, &fill);
                 }
-                if let Ok(bd) = ctx.CreateSolidColorBrush(&color_with_alpha(config::CARD_BORDER, sa), None) {
-                    ctx.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+                if let Ok(bd) = ctx.CreateSolidColorBrush(&src_border, None) {
+                    let stroke_w = 1.1 + self.drag_src_anim * 0.9;
+                    ctx.DrawRoundedRectangle(&rr, &bd, stroke_w, self.gfx.dashed_stroke.as_ref());
                 }
             }
             self.draw_text(
-                "Папка с RAW-файлами (.ARW)",
+                "1. Источник — папка с RAW (.ARW)",
                 &self.gfx.formats.card_title,
                 rect_f(sc.left + 16.0, sc.top + 14.0, sc.right - 140.0, sc.top + 36.0),
                 color_with_alpha(config::TEXT_PRIMARY, sa),
             );
-            let count_text = match &self.source_folder {
-                None => "Перетащите папку".to_string(),
-                Some(_) if self.found_files.is_empty() => "Файлы .ARW не найдены".to_string(),
-                Some(_) => format!("Найдено: {} шт.", self.found_files.len()),
+            let count_text = if self.drag_src_anim > 0.35 {
+                "Отпустите сюда".to_string()
+            } else {
+                match &self.source_folder {
+                    None => "Drag & Drop".to_string(),
+                    Some(_) if self.found_files.is_empty() => "Файлы .ARW не найдены".to_string(),
+                    Some(_) => format!("Найдено: {} шт.", self.found_files.len()),
+                }
             };
-            let count_col = match &self.source_folder {
-                None => config::TEXT_SECONDARY,
-                Some(_) if self.found_files.is_empty() => config::WARNING_COLOR,
-                Some(_) => config::SUCCESS_COLOR,
+            let count_col = if self.drag_src_anim > 0.35 {
+                config::ACCENT
+            } else {
+                match &self.source_folder {
+                    None => config::TEXT_SECONDARY,
+                    Some(_) if self.found_files.is_empty() => config::WARNING_COLOR,
+                    Some(_) => config::SUCCESS_COLOR,
+                }
             };
             self.draw_text(
                 &count_text,
@@ -1654,11 +1699,14 @@ impl AppState {
                 color_with_alpha(count_col, sa),
             );
 
-            let src_display = self
-                .source_folder
-                .as_ref()
-                .map(|p| truncate_path_display(&p.to_string_lossy(), 44))
-                .unwrap_or_else(|| "Перетащите папку сюда или нажмите «Выбрать»".to_string());
+            let src_display = if self.drag_src_anim > 0.35 {
+                "Отпустите папку с RAW-файлами сюда...".to_string()
+            } else {
+                self.source_folder
+                    .as_ref()
+                    .map(|p| truncate_path_display(&p.to_string_lossy(), 44))
+                    .unwrap_or_else(|| "Перетащите папку с .ARW сюда или нажмите «Выбрать»".to_string())
+            };
             let mut pb = pick_src_btn_rect(card);
             pb.top += sy;
             pb.bottom += sy;
@@ -1667,7 +1715,9 @@ impl AppState {
                 &self.gfx.formats.path_text,
                 rect_f(sc.left + 16.0, pb.top, pb.left - 12.0, pb.bottom),
                 color_with_alpha(
-                    if self.source_folder.is_some() {
+                    if self.drag_src_anim > 0.35 {
+                        config::ACCENT
+                    } else if self.source_folder.is_some() {
                         config::TEXT_MUTED
                     } else {
                         config::TEXT_SECONDARY
@@ -1678,7 +1728,7 @@ impl AppState {
             self.draw_button(pb, "Выбрать", false, !self.converting, self.hover_pick_src, sa, true);
         }
 
-        // Destination card
+        // Destination card (separate Drag & Drop zone for output folder)
         let da_raw = easing::stagger_alpha(reveal, 0.12, 0.26);
         let da = da_raw * view_alpha;
         if da > 0.01 {
@@ -1686,26 +1736,57 @@ impl AppState {
             let mut dc = dst_card_rect(card);
             dc.top += sy;
             dc.bottom += sy;
+            let dst_fill = lerp_color(config::CARD_FILL, config::ACCENT_DIM, self.drag_dst_anim * 0.85, da);
+            let dst_border = lerp_color(
+                lerp_color(config::CARD_BORDER, config::ACCENT, self.drag_any_anim * 0.35, 1.0),
+                config::ACCENT,
+                self.drag_dst_anim,
+                da,
+            );
             unsafe {
                 let rr = D2D1_ROUNDED_RECT { rect: dc, radiusX: config::CARD_RADIUS, radiusY: config::CARD_RADIUS };
-                if let Ok(fill) = ctx.CreateSolidColorBrush(&color_with_alpha(config::CARD_FILL, da), None) {
+                if let Ok(fill) = ctx.CreateSolidColorBrush(&dst_fill, None) {
                     ctx.FillRoundedRectangle(&rr, &fill);
                 }
-                if let Ok(bd) = ctx.CreateSolidColorBrush(&color_with_alpha(config::CARD_BORDER, da), None) {
-                    ctx.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+                if let Ok(bd) = ctx.CreateSolidColorBrush(&dst_border, None) {
+                    let stroke_w = 1.1 + self.drag_dst_anim * 0.9;
+                    ctx.DrawRoundedRectangle(&rr, &bd, stroke_w, self.gfx.dashed_stroke.as_ref());
                 }
             }
             self.draw_text(
-                "Папка для сохранения JPG",
+                "2. Куда сохранять JPG",
                 &self.gfx.formats.card_title,
-                rect_f(dc.left + 16.0, dc.top + 14.0, dc.right - 16.0, dc.top + 36.0),
+                rect_f(dc.left + 16.0, dc.top + 14.0, dc.right - 160.0, dc.top + 36.0),
                 color_with_alpha(config::TEXT_PRIMARY, da),
             );
-            let dst_display = self
-                .dest_folder
-                .as_ref()
-                .map(|p| truncate_path_display(&p.to_string_lossy(), 36))
-                .unwrap_or_else(|| "По умолчанию: JPG_Windows внутри исходной".to_string());
+            let dst_badge = if self.drag_dst_anim > 0.35 {
+                "Отпустите сюда"
+            } else if self.dest_folder.is_some() {
+                "Выбрана папка"
+            } else {
+                "Drag & Drop"
+            };
+            let dst_badge_col = if self.drag_dst_anim > 0.35 {
+                config::ACCENT
+            } else if self.dest_folder.is_some() {
+                config::SUCCESS_COLOR
+            } else {
+                config::TEXT_SECONDARY
+            };
+            self.draw_text(
+                dst_badge,
+                &self.gfx.formats.right_stat,
+                rect_f(dc.right - 190.0, dc.top + 14.0, dc.right - 16.0, dc.top + 36.0),
+                color_with_alpha(dst_badge_col, da),
+            );
+            let dst_display = if self.drag_dst_anim > 0.35 {
+                "Отпустите папку для сохранения JPG сюда...".to_string()
+            } else {
+                self.dest_folder
+                    .as_ref()
+                    .map(|p| truncate_path_display(&p.to_string_lossy(), 36))
+                    .unwrap_or_else(|| "Перетащите папку сюда (или JPG_Windows по умолчанию)".to_string())
+            };
             let mut pb = pick_dst_btn_rect(card);
             pb.top += sy;
             pb.bottom += sy;
@@ -1722,7 +1803,9 @@ impl AppState {
                 &self.gfx.formats.path_text,
                 rect_f(dc.left + 16.0, pb.top, text_right, pb.bottom),
                 color_with_alpha(
-                    if self.dest_folder.is_some() {
+                    if self.drag_dst_anim > 0.35 {
+                        config::ACCENT
+                    } else if self.dest_folder.is_some() {
                         config::TEXT_MUTED
                     } else {
                         config::TEXT_SECONDARY
@@ -2032,29 +2115,6 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             state.dragging = false;
             LRESULT(0)
         }
-        WM_DROPFILES => {
-            let hdrop = HDROP(wparam.0 as *mut _);
-            unsafe {
-                let count = DragQueryFileW(hdrop, u32::MAX, None);
-                if count > 0 {
-                    let len = DragQueryFileW(hdrop, 0, None) as usize;
-                    let mut buf = vec![0u16; len + 1];
-                    DragQueryFileW(hdrop, 0, Some(&mut buf));
-                    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-                    let folder = if path.is_dir() {
-                        Some(path)
-                    } else {
-                        path.parent().map(|p| p.to_path_buf())
-                    };
-                    if let Some(dir) = folder {
-                        state.active_tab = Tab::Converter;
-                        state.set_source_folder(dir);
-                    }
-                }
-                DragFinish(hdrop);
-            }
-            LRESULT(0)
-        }
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == 1 {
                 let hand = !matches!(state.hovered, HitTarget::None | HitTarget::DragArea);
@@ -2106,6 +2166,164 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[implement(IDropTarget)]
+struct AppDropTarget {
+    hwnd: HWND,
+}
+
+impl AppDropTarget {
+    fn hit_zone(&self, pt_screen: &POINTL) -> DropZone {
+        let mut pt = POINT {
+            x: pt_screen.x,
+            y: pt_screen.y,
+        };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let state_ptr = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut AppState };
+        if state_ptr.is_null() {
+            return DropZone::None;
+        }
+        let state = unsafe { &*state_ptr };
+        if state.phase != Phase::Ready || state.active_tab != Tab::Converter || state.converting {
+            return DropZone::None;
+        }
+        let scale = state.get_dpi() / 96.0;
+        let x = pt.x as f32 / scale;
+        let y = pt.y as f32 / scale;
+        let card = state.compute_layout().card_rect;
+        if point_in_rect(x, y, src_card_rect(card)) {
+            DropZone::Source
+        } else if point_in_rect(x, y, dst_card_rect(card)) {
+            DropZone::Dest
+        } else {
+            DropZone::None
+        }
+    }
+
+    fn set_drag_state(&self, zone: DropZone, any_over: bool) {
+        let state_ptr = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut AppState };
+        if !state_ptr.is_null() {
+            let state = unsafe { &mut *state_ptr };
+            state.drag_hover_zone = zone;
+            state.drag_any_over = any_over;
+        }
+    }
+}
+
+impl IDropTarget_Impl for AppDropTarget_Impl {
+    fn DragEnter(
+        &self,
+        _pdataobj: Ref<'_, IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let zone = self.hit_zone(pt);
+        self.set_drag_state(zone, true);
+        unsafe {
+            if !pdweffect.is_null() {
+                *pdweffect = if zone != DropZone::None {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let zone = self.hit_zone(pt);
+        self.set_drag_state(zone, true);
+        unsafe {
+            if !pdweffect.is_null() {
+                *pdweffect = if zone != DropZone::None {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        self.set_drag_state(DropZone::None, false);
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        pdataobj: Ref<'_, IDataObject>,
+        _grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let zone = self.hit_zone(pt);
+        self.set_drag_state(DropZone::None, false);
+
+        let mut applied = false;
+        if zone != DropZone::None {
+            if let Some(data_obj) = pdataobj.as_ref() {
+                let fmt = FORMATETC {
+                    cfFormat: CF_HDROP.0,
+                    ptd: std::ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                };
+                unsafe {
+                    if let Ok(mut medium) = data_obj.GetData(&fmt) {
+                        let hdrop = HDROP(medium.u.hGlobal.0);
+                        let count = DragQueryFileW(hdrop, u32::MAX, None);
+                        if count > 0 {
+                            let len = DragQueryFileW(hdrop, 0, None) as usize;
+                            let mut buf = vec![0u16; len + 1];
+                            DragQueryFileW(hdrop, 0, Some(&mut buf));
+                            let path = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+                            let folder = if path.is_dir() {
+                                Some(path)
+                            } else {
+                                path.parent().map(|p| p.to_path_buf())
+                            };
+                            if let Some(dir) = folder {
+                                let state_ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut AppState;
+                                if !state_ptr.is_null() {
+                                    let state = &mut *state_ptr;
+                                    match zone {
+                                        DropZone::Source => state.set_source_folder(dir),
+                                        DropZone::Dest => state.dest_folder = Some(dir),
+                                        DropZone::None => {}
+                                    }
+                                    applied = true;
+                                }
+                            }
+                        }
+                        ReleaseStgMedium(&mut medium);
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            if !pdweffect.is_null() {
+                *pdweffect = if applied {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                };
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2166,8 +2384,9 @@ pub fn run_app() -> Result<(), String> {
         .map_err(|e| e.to_string())?
     };
 
+    let drop_target: IDropTarget = AppDropTarget { hwnd }.into();
     unsafe {
-        DragAcceptFiles(hwnd, true);
+        let _ = RegisterDragDrop(hwnd, &drop_target);
     }
 
     let real_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
@@ -2207,6 +2426,7 @@ pub fn run_app() -> Result<(), String> {
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    let _ = RevokeDragDrop(hwnd);
                     return Ok(());
                 }
                 let _ = TranslateMessage(&msg);

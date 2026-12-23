@@ -8,6 +8,7 @@ mod easing;
 mod graphics;
 mod updater;
 
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -25,6 +26,7 @@ fn main() {
         if hr.is_err() {
             return;
         }
+        let _ = OleInitialize(None);
     }
 
     if let Err(e) = app::run_app() {
@@ -41,6 +43,7 @@ fn main() {
     }
 
     unsafe {
+        OleUninitialize();
         RoUninitialize();
     }
 }

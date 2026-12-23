@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_OPTIONS,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
@@ -67,6 +68,7 @@ pub struct GraphicsEngine {
     pub formats: TextFormats,
     pub avatar_bitmap: Option<ID2D1Bitmap1>,
     pub round_stroke: Option<ID2D1StrokeStyle>,
+    pub dashed_stroke: Option<ID2D1StrokeStyle>,
     pub dpi: f32,
 
     _font_loader: Option<IDWriteInMemoryFontFileLoader>,
@@ -398,6 +400,23 @@ impl GraphicsEngine {
                 .map(|s| s.into())
         };
 
+        let dashed_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            dashStyle: D2D1_DASH_STYLE_DASH,
+            miterLimit: 2.0,
+            ..Default::default()
+        };
+        let dashes = [4.0f32, 4.0f32];
+        let dashed_stroke = unsafe {
+            d2d_factory
+                .CreateStrokeStyle(&dashed_props, Some(&dashes))
+                .ok()
+                .map(|s| s.into())
+        };
+
         let mut engine = Self {
             d2d_factory,
             ctx,
@@ -405,6 +424,7 @@ impl GraphicsEngine {
             formats,
             avatar_bitmap: None,
             round_stroke,
+            dashed_stroke,
             dpi,
             _font_loader: font_loader,
             _font_collection: font_collection,
