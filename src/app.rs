@@ -627,6 +627,9 @@ impl AppState {
         if finished {
             self.conv_rx = None;
         }
+        if self.converting {
+            self.conv_elapsed += dt;
+        }
 
         let target_p = if self.conv_total > 0 {
             self.conv_completed as f32 / self.conv_total as f32

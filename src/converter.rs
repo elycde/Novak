@@ -10,7 +10,7 @@ use windows::Graphics::Imaging::{
     ColorManagementMode, ExifOrientationMode,
 };
 use windows::Storage::{FileAccessMode, StorageFile};
-use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 pub struct ConversionProgress {
     pub completed: usize,
@@ -92,8 +92,8 @@ pub fn start_conversion(
             let tx = tx.clone();
 
             handles.push(thread::spawn(move || {
-                // Each worker thread initializes its own WinRT STA apartment (matching conveter.ps1)
-                let _ = unsafe { RoInitialize(RO_INIT_SINGLETHREADED) };
+                // MUST be MTA so WinRT async `.get()` never deadlocks waiting on the calling thread
+                let init_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
 
                 loop {
                     if cancel.load(Ordering::Relaxed) {
@@ -134,8 +134,10 @@ pub fn start_conversion(
                     });
                 }
 
-                unsafe {
-                    RoUninitialize();
+                if init_ok {
+                    unsafe {
+                        RoUninitialize();
+                    }
                 }
             }));
         }
@@ -159,117 +161,140 @@ pub fn start_conversion(
     rx
 }
 
-/// Safe, verified WinRT RAW -> JPG pipeline (Bgra8 + sRGB + EXIF orientation + full stream flush).
+/// Safe, deadlock-free WinRT RAW -> JPG pipeline (MTA + Bgra8 + sRGB + atomic .part -> .jpg).
 fn convert_single_raw(src_path: &Path, out_path: &Path) -> Result<(), String> {
     let src_h = HSTRING::from(src_path.to_string_lossy().as_ref());
-    let out_h = HSTRING::from(out_path.to_string_lossy().as_ref());
 
-    let file = StorageFile::GetFileFromPathAsync(&src_h)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
+    // Write to a temporary file first so Photos/Explorer never sees a 0-byte or half-written JPG
+    let part_path = out_path.with_extension("jpg.tmp");
+    let part_h = HSTRING::from(part_path.to_string_lossy().as_ref());
 
-    let stream = file
-        .OpenAsync(FileAccessMode::Read)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
+    let result = (|| -> Result<(), String> {
+        let file = StorageFile::GetFileFromPathAsync(&src_h)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
 
-    let decoder = BitmapDecoder::CreateAsync(&stream)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
+        let stream = file
+            .OpenAsync(FileAccessMode::Read)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
 
-    let pixel_w = decoder.PixelWidth().map_err(|e| e.message().to_string())?;
-    let pixel_h = decoder.PixelHeight().map_err(|e| e.message().to_string())?;
-    let oriented_w = decoder
-        .OrientedPixelWidth()
-        .map_err(|e| e.message().to_string())?;
-    let oriented_h = decoder
-        .OrientedPixelHeight()
-        .map_err(|e| e.message().to_string())?;
-    let dpi_x = decoder.DpiX().unwrap_or(96.0);
-    let dpi_y = decoder.DpiY().unwrap_or(96.0);
+        let decoder = BitmapDecoder::CreateAsync(&stream)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
 
-    // Use Bgra8 (native Windows WIC / JPEG encoder format) to avoid swapped channels or broken JPGs
-    let transform = BitmapTransform::new().map_err(|e| e.message().to_string())?;
-    let pixel_data = decoder
-        .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Ignore,
-            &transform,
-            ExifOrientationMode::RespectExifOrientation,
-            ColorManagementMode::ColorManageToSRgb,
-        )
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
+        let pixel_w = decoder.PixelWidth().map_err(|e| e.message().to_string())?;
+        let pixel_h = decoder.PixelHeight().map_err(|e| e.message().to_string())?;
+        let oriented_w = decoder
+            .OrientedPixelWidth()
+            .map_err(|e| e.message().to_string())?;
+        let oriented_h = decoder
+            .OrientedPixelHeight()
+            .map_err(|e| e.message().to_string())?;
+        let dpi_x = decoder.DpiX().unwrap_or(96.0);
+        let dpi_y = decoder.DpiY().unwrap_or(96.0);
 
-    let bytes = pixel_data
-        .DetachPixelData()
-        .map_err(|e| e.message().to_string())?;
+        let transform = BitmapTransform::new().map_err(|e| e.message().to_string())?;
+        let pixel_data = decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                &transform,
+                ExifOrientationMode::RespectExifOrientation,
+                ColorManagementMode::ColorManageToSRgb,
+            )
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
 
-    let oriented_expected = (oriented_w as usize)
-        .checked_mul(oriented_h as usize)
-        .and_then(|n| n.checked_mul(4));
-    let raw_expected = (pixel_w as usize)
-        .checked_mul(pixel_h as usize)
-        .and_then(|n| n.checked_mul(4));
+        let bytes = pixel_data
+            .DetachPixelData()
+            .map_err(|e| e.message().to_string())?;
 
-    let (enc_w, enc_h) = if oriented_expected == Some(bytes.len()) {
-        (oriented_w, oriented_h)
-    } else if raw_expected == Some(bytes.len()) {
-        (pixel_w, pixel_h)
-    } else {
-        return Err(format!(
-            "Несовпадение размера буфера пикселей ({} байт для {}x{})",
-            bytes.len(),
-            oriented_w,
-            oriented_h
-        ));
-    };
+        let oriented_expected = (oriented_w as usize)
+            .checked_mul(oriented_h as usize)
+            .and_then(|n| n.checked_mul(4));
+        let raw_expected = (pixel_w as usize)
+            .checked_mul(pixel_h as usize)
+            .and_then(|n| n.checked_mul(4));
 
-    // Create/truncate destination file cleanly and drop OS handle before WinRT opens it
-    {
-        fs::File::create(out_path).map_err(|e| format!("{e}"))?;
+        let (enc_w, enc_h) = if oriented_expected == Some(bytes.len()) {
+            (oriented_w, oriented_h)
+        } else if raw_expected == Some(bytes.len()) {
+            (pixel_w, pixel_h)
+        } else {
+            return Err(format!(
+                "Несовпадение буфера пикселей ({} байт для {}x{})",
+                bytes.len(),
+                oriented_w,
+                oriented_h
+            ));
+        };
+
+        // Ensure temp file exists and close OS handle before WinRT opens it
+        {
+            fs::File::create(&part_path).map_err(|e| format!("{e}"))?;
+        }
+
+        let out_file = StorageFile::GetFileFromPathAsync(&part_h)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
+
+        let out_stream = out_file
+            .OpenAsync(FileAccessMode::ReadWrite)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
+
+        let _ = out_stream.SetSize(0);
+
+        let jpeg_id = BitmapEncoder::JpegEncoderId().map_err(|e| e.message().to_string())?;
+        let encoder = BitmapEncoder::CreateAsync(jpeg_id, &out_stream)
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
+
+        encoder
+            .SetPixelData(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                enc_w,
+                enc_h,
+                dpi_x,
+                dpi_y,
+                bytes.as_slice(),
+            )
+            .map_err(|e| e.message().to_string())?;
+
+        encoder
+            .FlushAsync()
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
+
+        out_stream
+            .FlushAsync()
+            .and_then(|op| op.get())
+            .map_err(|e| e.message().to_string())?;
+
+        let _ = out_stream.Close();
+        let _ = stream.Close();
+
+        drop(out_stream);
+        drop(out_file);
+        drop(stream);
+        drop(file);
+
+        let meta = fs::metadata(&part_path).map_err(|e| format!("{e}"))?;
+        if meta.len() == 0 {
+            return Err("Кодировщик вернул пустой файл".to_string());
+        }
+
+        if out_path.exists() {
+            let _ = fs::remove_file(out_path);
+        }
+        fs::rename(&part_path, out_path).map_err(|e| format!("{e}"))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&part_path);
     }
-
-    let out_file = StorageFile::GetFileFromPathAsync(&out_h)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
-
-    let out_stream = out_file
-        .OpenAsync(FileAccessMode::ReadWrite)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
-
-    let _ = out_stream.SetSize(0);
-
-    let jpeg_id = BitmapEncoder::JpegEncoderId().map_err(|e| e.message().to_string())?;
-    let encoder = BitmapEncoder::CreateAsync(jpeg_id, &out_stream)
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
-
-    encoder
-        .SetPixelData(
-            BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Ignore,
-            enc_w,
-            enc_h,
-            dpi_x,
-            dpi_y,
-            bytes.as_slice(),
-        )
-        .map_err(|e| e.message().to_string())?;
-
-    encoder
-        .FlushAsync()
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
-
-    out_stream
-        .FlushAsync()
-        .and_then(|op| op.get())
-        .map_err(|e| e.message().to_string())?;
-
-    let _ = out_stream.Close();
-    let _ = stream.Close();
-
-    Ok(())
+    result
 }
