@@ -22,12 +22,17 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
+    IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
+
+const CORMORANT_BYTES: &[u8] = include_bytes!("../assets/fonts/CormorantGaramond.ttf");
+const MANROPE_BYTES: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -64,6 +69,9 @@ pub struct GraphicsEngine {
     pub round_stroke: Option<ID2D1StrokeStyle>,
     pub dpi: f32,
 
+    _font_loader: Option<IDWriteInMemoryFontFileLoader>,
+    _font_collection: Option<IDWriteFontCollection1>,
+
     _d3d_device: ID3D11Device,
     _dxgi_device: IDXGIDevice,
     _dxgi_factory: IDXGIFactory2,
@@ -81,6 +89,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 fn create_text_format(
     factory: &IDWriteFactory,
+    font_collection: Option<&IDWriteFontCollection>,
     family: &str,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     size: f32,
@@ -92,7 +101,7 @@ fn create_text_format(
     unsafe {
         let fmt = factory.CreateTextFormat(
             PCWSTR(family_w.as_ptr()),
-            None,
+            font_collection,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
@@ -103,6 +112,40 @@ fn create_text_format(
         fmt.SetParagraphAlignment(para_align)?;
         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         Ok(fmt)
+    }
+}
+
+fn load_embedded_fonts(
+    factory: &IDWriteFactory,
+) -> (Option<IDWriteInMemoryFontFileLoader>, Option<IDWriteFontCollection1>) {
+    let Ok(factory5) = factory.cast::<IDWriteFactory5>() else {
+        return (None, None);
+    };
+    unsafe {
+        let Ok(loader) = factory5.CreateInMemoryFontFileLoader() else {
+            return (None, None);
+        };
+        if factory5.RegisterFontFileLoader(&loader).is_err() {
+            return (None, None);
+        }
+        let Ok(builder) = factory5.CreateFontSetBuilder() else {
+            return (Some(loader), None);
+        };
+        for bytes in [CORMORANT_BYTES, MANROPE_BYTES] {
+            if let Ok(file) = loader.CreateInMemoryFontFileReference(
+                factory,
+                bytes.as_ptr() as *const _,
+                bytes.len() as u32,
+                None,
+            ) {
+                let _ = builder.AddFontFile(&file);
+            }
+        }
+        let Ok(font_set) = builder.CreateFontSet() else {
+            return (Some(loader), None);
+        };
+        let collection = factory5.CreateFontCollectionFromFontSet(&font_set).ok();
+        (Some(loader), collection)
     }
 }
 
@@ -195,44 +238,63 @@ impl GraphicsEngine {
             dcomp_device.Commit()?;
         }
 
-        let display_font = "Segoe UI Variable Display";
-        let text_font = "Segoe UI Variable Text";
+        let (font_loader, font_collection) = load_embedded_fonts(&dwrite_factory);
+        let col_base: Option<IDWriteFontCollection> = font_collection
+            .as_ref()
+            .and_then(|c| c.cast::<IDWriteFontCollection>().ok());
+
+        let (display_font, text_font, display_col, text_col) = if col_base.is_some() {
+            (
+                "Cormorant Garamond",
+                "Manrope",
+                col_base.as_ref(),
+                col_base.as_ref(),
+            )
+        } else {
+            ("Segoe UI Variable Display", "Segoe UI Variable Text", None, None)
+        };
+
         let formats = TextFormats {
             brand: create_text_format(
                 &dwrite_factory,
+                display_col,
                 display_font,
                 DWRITE_FONT_WEIGHT_BOLD,
-                16.5,
+                21.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             page_title: create_text_format(
                 &dwrite_factory,
+                display_col,
                 display_font,
                 DWRITE_FONT_WEIGHT_BOLD,
-                25.0,
+                31.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             )?,
             page_subtitle: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
-                13.5,
+                13.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             )?,
             nav_link: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                13.5,
+                13.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             card_title: create_text_format(
                 &dwrite_factory,
-                display_font,
+                text_col,
+                text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 13.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -240,6 +302,7 @@ impl GraphicsEngine {
             )?,
             card_subtitle: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 12.0,
@@ -248,30 +311,34 @@ impl GraphicsEngine {
             )?,
             path_text: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
-                12.5,
+                12.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             button_text: create_text_format(
                 &dwrite_factory,
-                display_font,
+                text_col,
+                text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                13.5,
+                13.0,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             button_small: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                12.0,
+                11.5,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             splash_status: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 12.5,
@@ -280,14 +347,16 @@ impl GraphicsEngine {
             )?,
             splash_title: create_text_format(
                 &dwrite_factory,
+                display_col,
                 display_font,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                15.5,
+                DWRITE_FONT_WEIGHT_BOLD,
+                22.0,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             small_muted: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 11.5,
@@ -296,6 +365,7 @@ impl GraphicsEngine {
             )?,
             badge_text: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 11.0,
@@ -304,6 +374,7 @@ impl GraphicsEngine {
             )?,
             right_stat: create_text_format(
                 &dwrite_factory,
+                text_col,
                 text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 12.0,
@@ -335,6 +406,8 @@ impl GraphicsEngine {
             avatar_bitmap: None,
             round_stroke,
             dpi,
+            _font_loader: font_loader,
+            _font_collection: font_collection,
             _d3d_device: d3d_device,
             _dxgi_device: dxgi_device,
             _dxgi_factory: dxgi_factory,
