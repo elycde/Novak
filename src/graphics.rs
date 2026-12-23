@@ -195,27 +195,28 @@ impl GraphicsEngine {
             dcomp_device.Commit()?;
         }
 
-        let font = "Segoe UI";
+        let display_font = "Segoe UI Variable Display";
+        let text_font = "Segoe UI Variable Text";
         let formats = TextFormats {
             brand: create_text_format(
                 &dwrite_factory,
-                font,
+                display_font,
                 DWRITE_FONT_WEIGHT_BOLD,
-                16.0,
+                16.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             page_title: create_text_format(
                 &dwrite_factory,
-                font,
+                display_font,
                 DWRITE_FONT_WEIGHT_BOLD,
-                24.0,
+                25.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             )?,
             page_subtitle: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 13.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -223,7 +224,7 @@ impl GraphicsEngine {
             )?,
             nav_link: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 13.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -231,15 +232,15 @@ impl GraphicsEngine {
             )?,
             card_title: create_text_format(
                 &dwrite_factory,
-                font,
+                display_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                13.0,
+                13.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             )?,
             card_subtitle: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 12.0,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -247,7 +248,7 @@ impl GraphicsEngine {
             )?,
             path_text: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 12.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -255,7 +256,7 @@ impl GraphicsEngine {
             )?,
             button_text: create_text_format(
                 &dwrite_factory,
-                font,
+                display_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 13.5,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -263,7 +264,7 @@ impl GraphicsEngine {
             )?,
             button_small: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 12.0,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -271,7 +272,7 @@ impl GraphicsEngine {
             )?,
             splash_status: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 12.5,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -279,15 +280,15 @@ impl GraphicsEngine {
             )?,
             splash_title: create_text_format(
                 &dwrite_factory,
-                font,
+                display_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                15.0,
+                15.5,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             )?,
             small_muted: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 11.5,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -295,7 +296,7 @@ impl GraphicsEngine {
             )?,
             badge_text: create_text_format(
                 &dwrite_factory,
-                font,
+                text_font,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 11.0,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -303,8 +304,8 @@ impl GraphicsEngine {
             )?,
             right_stat: create_text_format(
                 &dwrite_factory,
-                font,
-                DWRITE_FONT_WEIGHT_NORMAL,
+                text_font,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 12.0,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
