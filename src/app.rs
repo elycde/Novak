@@ -42,8 +42,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, LoadCursorW, PeekMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, LoadCursorW, LoadIconW, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WaitMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, IDC_ARROW, IDC_HAND, MSG, PM_REMOVE, SPI_GETWORKAREA, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_DESTROY,
@@ -2333,11 +2333,14 @@ pub fn run_app() -> Result<(), String> {
 
     let hinstance = unsafe { GetModuleHandleW(None).map_err(|e| e.to_string())? };
 
+    let hicon = unsafe { LoadIconW(Some(hinstance.into()), PCWSTR(1 as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(window_proc),
         hInstance: hinstance.into(),
+        hIcon: hicon,
+        hIconSm: hicon,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()

@@ -1,6 +1,6 @@
 [package]
 name = "novak-studio"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 
 [dependencies]
@@ -39,6 +39,9 @@ windows = { version = "0.61", features = [
     "Foundation",
     "Foundation_Collections",
 ] }
+
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = "z"
