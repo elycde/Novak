@@ -20,6 +20,8 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 fn main() {
+    updater::cleanup_old_binary();
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hr = RoInitialize(RO_INIT_SINGLETHREADED);

@@ -596,12 +596,30 @@ impl AppState {
             self.avatar_fade = (self.avatar_fade + dt * 3.5).min(1.0);
         }
 
-        // Update check
+        // Update check & auto self-update
+        let mut update_done = false;
+        let mut should_restart = false;
         if let Some(ref rx) = self.update_rx {
-            if let Ok(status) = rx.try_recv() {
-                self.update_rx = None;
+            while let Ok(status) = rx.try_recv() {
+                match &status {
+                    UpdateStatus::Checking | UpdateStatus::Downloading { .. } => {}
+                    UpdateStatus::ReadyToRestart { .. } => {
+                        should_restart = true;
+                        update_done = true;
+                    }
+                    _ => {
+                        update_done = true;
+                    }
+                }
                 self.update_status = status;
             }
+        }
+        if update_done {
+            self.update_rx = None;
+        }
+        if should_restart {
+            updater::relaunch_self();
+            std::process::exit(0);
         }
 
         // Conversion progress
@@ -655,22 +673,27 @@ impl AppState {
                 }
             }
             Phase::SplashLoading => {
-                let waiting_web = self.avatar_rx.is_some() || self.update_rx.is_some();
-                let max_wait = 3.2;
-                let min_wait = config::SPLASH_MIN_LOAD_DURATION;
-                let t = easing::clamp01(self.phase_time / min_wait);
-                let mut p = easing::lerp(easing::ease_out_cubic(t), t, 0.3);
-                if waiting_web && self.phase_time < max_wait {
-                    p = p.min(0.86);
-                }
-                self.load_progress = easing::clamp01(p);
+                // If an update is actively downloading, stay on splash and show exact progress in the wavy ring
+                if let UpdateStatus::Downloading { progress, .. } = &self.update_status {
+                    self.load_progress = easing::spring_lerp(self.load_progress, *progress, 8.0, dt);
+                } else {
+                    let waiting_web = self.avatar_rx.is_some() || self.update_rx.is_some();
+                    let max_wait = 3.2;
+                    let min_wait = config::SPLASH_MIN_LOAD_DURATION;
+                    let t = easing::clamp01(self.phase_time / min_wait);
+                    let mut p = easing::lerp(easing::ease_out_cubic(t), t, 0.3);
+                    if waiting_web && self.phase_time < max_wait {
+                        p = p.min(0.86);
+                    }
+                    self.load_progress = easing::clamp01(p);
 
-                let ready_to_expand = (self.phase_time >= min_wait && !waiting_web)
-                    || self.phase_time >= max_wait;
-                if ready_to_expand {
-                    self.load_progress = 1.0;
-                    self.phase = Phase::ExpandingToMain;
-                    self.phase_time = 0.0;
+                    let ready_to_expand = (self.phase_time >= min_wait && !waiting_web)
+                        || self.phase_time >= max_wait;
+                    if ready_to_expand {
+                        self.load_progress = 1.0;
+                        self.phase = Phase::ExpandingToMain;
+                        self.phase_time = 0.0;
+                    }
                 }
             }
             Phase::ExpandingToMain => {
@@ -929,6 +952,12 @@ impl AppState {
     }
 
     fn splash_status_text(&self) -> String {
+        if let UpdateStatus::Downloading { version, progress } = &self.update_status {
+            return format!("Обновление {version}... {}%", (progress * 100.0).round() as i32);
+        }
+        if let UpdateStatus::ReadyToRestart { version } = &self.update_status {
+            return format!("Перезапуск {version}...");
+        }
         if self.phase == Phase::SplashFadeIn || self.phase_time < 0.45 {
             return "Запуск...".to_string();
         }
@@ -941,11 +970,15 @@ impl AppState {
         match &self.update_status {
             UpdateStatus::Checking => "Проверка обновлений...".to_string(),
             UpdateStatus::UpToDate => "Обновление не требуется".to_string(),
+            UpdateStatus::Downloading { version, progress } => {
+                format!("Обновление {version}... {}%", (progress * 100.0).round() as i32)
+            }
+            UpdateStatus::ReadyToRestart { version } => format!("Перезапуск {version}..."),
             UpdateStatus::UpdateAvailable { version, .. } => {
                 format!("Доступно обновление {version}")
             }
             UpdateStatus::NotConfigured => "Готово к работе".to_string(),
-            UpdateStatus::Offline(_) => "Запуск без сети".to_string(),
+            UpdateStatus::Offline => "Запуск без сети".to_string(),
         }
     }
 
@@ -1996,11 +2029,19 @@ impl AppState {
             let (upd_text, upd_col) = match &self.update_status {
                 UpdateStatus::Checking => ("Проверка обновлений...", config::TEXT_SECONDARY),
                 UpdateStatus::UpToDate => ("Установлена последняя версия", config::SUCCESS_COLOR),
+                UpdateStatus::Downloading { .. } => ("Скачивание обновления...", config::ACCENT),
+                UpdateStatus::ReadyToRestart { .. } => ("Перезапуск...", config::ACCENT),
                 UpdateStatus::UpdateAvailable { .. } => ("Доступно новое обновление!", config::ACCENT),
                 UpdateStatus::NotConfigured => ("GitHub репозиторий ещё не подключён", config::TEXT_SECONDARY),
-                UpdateStatus::Offline(_) => ("Не удалось связаться с GitHub", config::WARNING_COLOR),
+                UpdateStatus::Offline => ("Не удалось связаться с GitHub", config::WARNING_COLOR),
             };
             let upd_owned = match &self.update_status {
+                UpdateStatus::Downloading { version, progress } => {
+                    format!("Скачивание {version}... {}%", (progress * 100.0).round() as i32)
+                }
+                UpdateStatus::ReadyToRestart { version } => {
+                    format!("Перезапуск {version}...")
+                }
                 UpdateStatus::UpdateAvailable { version, .. } => {
                     format!("Доступно обновление {version}")
                 }
