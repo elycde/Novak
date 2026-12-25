@@ -1033,9 +1033,9 @@ impl AppState {
                 let splash_ay = card_cy - 18.0;
                 let splash_r = 44.0;
 
-                let main_ax = layout.card_rect.left + 40.0;
-                let main_ay = layout.card_rect.top + 42.0;
-                let main_r = 20.0;
+                let main_ax = layout.card_rect.left + config::SIDEBAR_WIDTH * 0.5;
+                let main_ay = layout.card_rect.top + 46.0;
+                let main_r = 22.0;
 
                 let ax = easing::lerp(splash_ax, main_ax, layout.expand_t);
                 let ay = easing::lerp(splash_ay, main_ay, layout.expand_t);
@@ -1471,14 +1471,7 @@ impl AppState {
             }
         }
 
-        // Brand title beside avatar
-        let brand_alpha = easing::stagger_alpha(reveal, 0.04, 0.24);
-        self.draw_text(
-            config::APP_TITLE,
-            &self.gfx.formats.brand,
-            rect_f(card.left + 70.0, card.top + 24.0, card.left + config::SIDEBAR_WIDTH - 10.0, card.top + 60.0),
-            color_with_alpha(config::TEXT_PRIMARY, brand_alpha),
-        );
+        // Clean sidebar without "Novak Studio" brand text beside the avatar
 
         // Sliding active nav indicator pill + accent bar
         let ind_a = easing::stagger_alpha(reveal, 0.06, 0.24);
